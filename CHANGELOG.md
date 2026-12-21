@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.2.0 - 2026-12-21
+
+- 新增 `recoverAnonymousPurchasesIfNeeded()`，供纯匿名应用在刷新后按需静默同步 StoreKit 已验证的当前购买。未调用该接口的应用保持原有行为。
+
 ## 4.1.0 - 2026-11-01
 
 - 配置 SDK 时自动开启 Apple Ads（AdServices）归因令牌采集，RevenueCat 可按广告活动、广告组和关键词归集收入。AdServices 归因不需要 ATT 授权，属于矩阵统一行为，不提供开关；宿主无需改代码，升级即生效。
