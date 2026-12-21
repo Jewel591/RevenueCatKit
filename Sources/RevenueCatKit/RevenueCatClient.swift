@@ -91,6 +91,10 @@ public final class RevenueCatClient {
     @ObservationIgnored
     private var retainedMutationTask: Any?
     @ObservationIgnored
+    private var recoveryTask: Task<RestoreOutcome?, Error>?
+    @ObservationIgnored
+    private var recoveryAttempts = 0
+    @ObservationIgnored
     private var identityGeneration: UInt64 = 0
     @ObservationIgnored
     private var identityReconciliationTask: Task<Void, Never>?
@@ -325,28 +329,38 @@ public final class RevenueCatClient {
         }
     }
 
+    /// Opt in after refreshing an anonymous-only installation. Returns nil when no sync
+    /// was necessary. A verified StoreKit transaction permits a sync, never local access.
+    @discardableResult
+    public func recoverAnonymousPurchasesIfNeeded() async throws -> RestoreOutcome? {
+        if let recoveryTask {
+            _ = await recoveryTask.result
+            return nil
+        }
+        guard canRecoverAnonymousPurchase else { return nil }
+        let capture = try captureIdentity()
+        let task = Task { @MainActor [self] () throws -> RestoreOutcome? in
+            defer { recoveryTask = nil }
+            guard await provider.hasVerifiedPurchase(), canRecoverAnonymousPurchase else { return nil }
+            try validateCompletion(capture: capture)
+            // One initial submission and one later retry per launch. A missing local
+            // transaction doesn't consume either attempt.
+            recoveryAttempts += 1
+            return try await performRestore(capture: capture, silent: true)
+        }
+        recoveryTask = task
+        return try await task.value
+    }
+
     public func restorePurchases() async throws -> RestoreOutcome {
+        // An explicit restore must still be possible after a failed or empty sync.
+        if let recoveryTask, case .restored(let snapshot) = try? await recoveryTask.value {
+            return .restored(snapshot)
+        }
         try requireConfigured()
         try requireStableReadIdentity()
         try requireAlignedIdentity()
-        let capture = try captureIdentity()
-        return try await runRetainedMutation(operation: .restoring) { [self] in
-            try validateCompletion(capture: capture)
-            do {
-                let customerInfo = try await provider.restorePurchases()
-                let snapshot = try applyCustomerInfo(
-                    customerInfo,
-                    freshness: .networkConfirmed,
-                    capture: capture
-                )
-                return snapshot.accessLevel.grantsPremiumAccess
-                    ? .restored(snapshot)
-                    : .noActiveEntitlement
-            } catch {
-                try validateCompletion(capture: capture)
-                throw normalizedError(error)
-            }
-        }
+        return try await performRestore(capture: captureIdentity(), silent: false)
     }
 }
 
@@ -364,6 +378,33 @@ private extension RevenueCatClient {
     enum EntitlementPublication {
         case preserve
         case replace(EntitlementSnapshot?)
+    }
+
+    var canRecoverAnonymousPurchase: Bool {
+        configuration?.identityPolicy == .anonymousOnly &&
+            state.isAnonymous && provider.isAnonymous == true &&
+            state.accessLevel == .free && state.operation == .idle &&
+            recoveryAttempts < 2
+    }
+
+    func performRestore(capture: IdentityCapture, silent: Bool) async throws -> RestoreOutcome {
+        return try await runRetainedMutation(operation: .restoring) { [self] in
+            try validateCompletion(capture: capture)
+            do {
+                let customerInfo = try await (silent ? provider.syncPurchases() : provider.restorePurchases())
+                let snapshot = try applyCustomerInfo(
+                    customerInfo,
+                    freshness: .networkConfirmed,
+                    capture: capture
+                )
+                return snapshot.accessLevel.grantsPremiumAccess
+                    ? .restored(snapshot)
+                    : .noActiveEntitlement
+            } catch {
+                try validateCompletion(capture: capture)
+                throw normalizedError(error)
+            }
+        }
     }
 
     func performConfigure(_ proposedConfiguration: Configuration) async throws {

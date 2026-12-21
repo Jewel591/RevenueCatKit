@@ -21,6 +21,8 @@ protocol RevenueCatProviding: AnyObject {
     func offering(for placement: PaywallPlacement?) async throws -> ProviderOfferingResult
     func introEligibility(for handle: ProviderPackageHandle) async throws -> ProviderEligibilityResult
     func purchase(handle: ProviderPackageHandle) async throws -> ProviderPurchaseResult
+    func hasVerifiedPurchase() async -> Bool
+    func syncPurchases() async throws -> ProviderCustomerInfo
     func restorePurchases() async throws -> ProviderCustomerInfo
     func invalidateCachedHandles(_ handles: Set<ProviderPackageHandle>)
     func invalidateAllCachedHandles()

@@ -163,6 +163,33 @@ final class FakeRevenueCatProvider: RevenueCatProviding {
         )
     }
 
+    var suspendSync = false
+    private var syncContinuation: CheckedContinuation<ProviderCustomerInfo, Never>?
+    var ownsVerifiedPurchase = false
+    var syncResponses: [Result<ProviderCustomerInfo, ProviderError>] = []
+    private(set) var syncCount = 0
+    private(set) var probeCount = 0
+
+    func hasVerifiedPurchase() async -> Bool {
+        probeCount += 1
+        return ownsVerifiedPurchase
+    }
+
+    func syncPurchases() async throws -> ProviderCustomerInfo {
+        syncCount += 1
+        if suspendSync {
+            return await withCheckedContinuation { syncContinuation = $0 }
+        }
+        if !syncResponses.isEmpty { return try syncResponses.removeFirst().get() }
+        return makeCustomerInfo(appUserID: appUserID ?? "missing")
+    }
+
+    func resumeSync(with customerInfo: ProviderCustomerInfo) {
+        suspendSync = false
+        syncContinuation?.resume(returning: customerInfo)
+        syncContinuation = nil
+    }
+
     func restorePurchases() async throws -> ProviderCustomerInfo {
         restoreCallCount += 1
         if let restoreResponse {

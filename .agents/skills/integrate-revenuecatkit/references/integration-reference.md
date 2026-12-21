@@ -226,6 +226,8 @@ Use both `subscriptionPeriod` and `numberOfPeriods`: a one-week free trial and a
 
 ## 5. Purchase and restore
 
+对于接受匿名购买合并的 `.anonymousOnly` 应用，在启动刷新成功后和从后台返回时调用 `try await client.recoverAnonymousPurchasesIfNeeded()`。跳过时返回 `nil`，实际提交后返回 `RestoreOutcome`。仅在 `.restored` 时确认恢复。记录未恢复的结果，失败后保留手动恢复入口。不要在宿主直接调用 StoreKit 或 SDK 进行恢复。
+
 Keep the `PurchaseOptionID` from the currently visible snapshot and pass it back unchanged:
 
 ```swift

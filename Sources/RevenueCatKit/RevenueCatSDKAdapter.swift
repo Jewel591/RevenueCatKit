@@ -188,13 +188,34 @@ final class RevenueCatSDKAdapter: RevenueCatProviding {
         }
     }
 
+    func hasVerifiedPurchase() async -> Bool {
+        for await result in StoreKit.Transaction.currentEntitlements {
+            guard case .verified(let transaction) = result,
+                  transaction.revocationDate == nil, !transaction.isUpgraded else { continue }
+            if transaction.productType == .nonConsumable || transaction.productType == .autoRenewable {
+                return true
+            }
+        }
+        return false
+    }
+
+    func syncPurchases() async throws -> ProviderCustomerInfo {
+        try await restore { try await Purchases.shared.syncPurchases() }
+    }
+
     func restorePurchases() async throws -> ProviderCustomerInfo {
+        try await restore { try await Purchases.shared.restorePurchases() }
+    }
+
+    private func restore(
+        _ operation: () async throws -> RevenueCat.CustomerInfo
+    ) async throws -> ProviderCustomerInfo {
         guard let fetchedForAppUserID = appUserID else {
             throw ProviderError.unknown(nil)
         }
 
         do {
-            let customerInfo = try await Purchases.shared.restorePurchases()
+            let customerInfo = try await operation()
             return makeCustomerInfo(customerInfo, fetchedForAppUserID: fetchedForAppUserID)
         } catch {
             throw mapError(error)

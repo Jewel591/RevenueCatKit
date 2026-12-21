@@ -210,7 +210,9 @@ let outcome = try await RevenueCatClient.shared.purchase(option.id)
 
 `PurchaseOptionID` 是快照级不透明标识，只对生成它的当前身份和 Offering scope 快照有效。即使刷新前后复用了相同 Offering ID 与 Package ID，Kit 也不会把旧标识重新绑定到新商品。账号切换或该 scope 刷新后，App 应使用最新状态重绘页面。
 
-恢复购买：
+仅使用匿名购买身份的应用，可在启动刷新成功后和从后台返回时调用 `try await client.recoverAnonymousPurchasesIfNeeded()`。仅当当前身份已对齐、状态为免费且 StoreKit 持有已验证的买断或自动续期订阅时，Kit 才静默同步。同步可能合并匿名身份。授权以返回的会员权益为准。未发起同步返回 `nil`，无有效权益返回 `.noActiveEntitlement`。每次启动最多提交两次，失败后可在下次进入前台时重试。未读到交易不占提交次数。自动恢复失败不应阻断商品加载或手动恢复。
+
+手动恢复购买
 
 ```swift
 let outcome = try await RevenueCatClient.shared.restorePurchases()
