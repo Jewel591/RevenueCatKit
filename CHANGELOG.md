@@ -1,6 +1,6 @@
 # Changelog
 
-## 未发布
+## 4.2.0 - 2026-12-21
 
 - 新增 `recoverAnonymousPurchasesIfNeeded()`，供纯匿名应用在刷新后按需静默同步 StoreKit 已验证的当前购买。未调用该接口的应用保持原有行为。
 
