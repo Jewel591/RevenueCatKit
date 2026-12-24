@@ -609,7 +609,7 @@ private extension RevenueCatClient {
     func handlePurchaseError(
         _ error: Error,
         capture: IdentityCapture,
-        purchasedProductID: String?
+        purchasedProductID: String
     ) async throws -> PurchaseOutcome {
         guard let providerError = error as? ProviderError else {
             throw normalizedError(error)
@@ -664,7 +664,7 @@ private extension RevenueCatClient {
     func confirmInterruptedPurchase(
         diagnostics: NetworkFailureDiagnostics,
         capture: IdentityCapture,
-        purchasedProductID: String?
+        purchasedProductID: String
     ) async throws -> PurchaseOutcome {
         purchaseConfirmationTask?.cancel()
         let firstCheck = Task { @MainActor [weak self] () throws -> EntitlementSnapshot in
@@ -678,7 +678,7 @@ private extension RevenueCatClient {
 
         switch await Self.result(of: firstCheck, within: purchaseConfirmationTiming.foregroundWait) {
         case .success(let snapshot):
-            guard snapshot.confirmsPurchaseEntitlement else {
+            guard snapshot.confirmsPurchase(of: purchasedProductID) else {
                 throw RevenueCatClientError.networkUnavailable(diagnostics)
             }
             return .purchased(snapshot)
@@ -698,15 +698,15 @@ private extension RevenueCatClient {
     func continueConfirmingPurchase(
         after firstCheck: Task<EntitlementSnapshot, any Error>,
         capture: IdentityCapture,
-        purchasedProductID: String?
+        purchasedProductID: String
     ) {
         let retryDelays = purchaseConfirmationTiming.retryDelays
         purchaseConfirmationTask = Task { @MainActor [weak self] in
             _ = await firstCheck.result
             for delay in retryDelays {
-                guard self?.needsPurchaseConfirmation(capture: capture) == true else { return }
+                guard self?.needsConfirmation(of: purchasedProductID, capture: capture) == true else { return }
                 guard (try? await Task.sleep(for: delay)) != nil else { return }
-                guard let self, needsPurchaseConfirmation(capture: capture) else { return }
+                guard let self, needsConfirmation(of: purchasedProductID, capture: capture) else { return }
                 _ = try? await fetchAndApplyCustomerInfo(
                     policy: .fetchCurrent,
                     capture: capture,
@@ -716,9 +716,9 @@ private extension RevenueCatClient {
         }
     }
 
-    func needsPurchaseConfirmation(capture: IdentityCapture) -> Bool {
+    func needsConfirmation(of purchasedProductID: String, capture: IdentityCapture) -> Bool {
         (try? validateCompletion(capture: capture)) != nil
-            && state.entitlement?.confirmsPurchaseEntitlement != true
+            && state.entitlement?.confirmsPurchase(of: purchasedProductID) != true
     }
 
     /// Returns `nil` when `task` outlasts `limit`. The task keeps running, which rules out a task

@@ -226,15 +226,17 @@ let outcome = try await RevenueCatClient.shared.restorePurchases()
 
 | 核对结果 | `purchase(_:)` |
 |---|---|
-| 会员已生效 | 返回 `.purchased` |
-| 核对成功，会员未生效 | 抛出 `networkUnavailable` |
+| 会员有效，且本次商品已入账 | 返回 `.purchased` |
+| 核对成功，会员未生效或本次商品未入账 | 抛出 `networkUnavailable` |
 | 核对失败或超时 | 返回 `.confirmationPending(diagnostics)` |
+
+「本次商品已入账」指它出现在 `allPurchasedProductIDs` 中。已是会员的用户换购其他商品时，原有会员仍然有效，不能据此认定本次购买成功；此时抛出 `networkUnavailable` 不表示原有会员失效。
 
 收到 `.confirmationPending` 时：
 
 - 不提示购买失败。告诉用户结果尚未确认，请勿重复购买。也不写「已收到付款」，StoreKit 自身的网络错误同样会走到这里。
 - 不计入购买失败的统计。诊断用 `diagnostics.telemetryContext` 合并进宿主已有的错误事件。
-- 不必自行重试。操作锁已经释放，Kit 在后台再核对几次，会员生效后 `state` 自动更新。
+- 不必自行重试。操作锁已经释放，Kit 在后台再核对几次，本次购买入账后 `state` 自动更新。
 - 与 `.pending` 分开处理：后者表示系统在等待批准付款，例如「购买前询问」。
 
 5.0 是源代码不兼容版本：将依赖最低版本设为 `5.0.0`，使用兼容范围并提交实际解析后的 `Package.resolved`。对 `PurchaseOutcome` 的穷举 `switch` 须增加该分支，不要用 `default` 归入失败。

@@ -232,6 +232,12 @@ extension EntitlementSnapshot {
         accessLevel.grantsPremiumAccess && billingCondition != .entitlementTemporarilyMissing
     }
 
+    /// An active entitlement alone may come from a plan the customer already had, so an
+    /// interrupted purchase also needs its own product on RevenueCat's record.
+    func confirmsPurchase(of productID: String) -> Bool {
+        confirmsPurchaseEntitlement && diagnostics.allPurchasedProductIDs.contains(productID)
+    }
+
     func withFreshness(_ freshness: SnapshotFreshness) -> Self {
         withDiagnostics(diagnostics, freshness: freshness)
     }

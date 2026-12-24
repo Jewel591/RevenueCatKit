@@ -236,6 +236,48 @@ final class RevenueCatPurchaseTests: XCTestCase {
         XCTAssertTrue(didConfirm)
     }
 
+    /// Jewel591/MONO#851: StoreKit can lose the network before charging. A member who was buying a
+    /// different plan still has the old entitlement, which says nothing about this purchase.
+    func testNetworkFailureIsNotPurchasedWhenOnlyTheExistingMembershipIsActive() async throws {
+        let (client, provider, optionID) = try await makeClientWithOption(
+            initialCustomerInfo: memberCustomerInfo(requestedAt: 1_000)
+        )
+        XCTAssertEqual(client.state.accessLevel, .premium)
+        provider.purchaseResponse = .failure(.network(connectionLost))
+        provider.customerInfoResponses = [.success(memberCustomerInfo(requestedAt: 2_000))]
+
+        await assertClientError(.networkUnavailable(connectionLost)) {
+            _ = try await client.purchase(optionID)
+        }
+
+        XCTAssertEqual(client.state.accessLevel, .premium)
+    }
+
+    /// Jewel591/MONO#851: an existing membership must not end the background checks early either.
+    func testPendingConfirmationKeepsCheckingForMemberUntilNewProductIsRecorded() async throws {
+        let (client, provider, optionID) = try await makeClientWithOption(
+            timing: .init(foregroundWait: .seconds(30), retryDelays: [.zero, .zero, .zero]),
+            initialCustomerInfo: memberCustomerInfo(requestedAt: 1_000)
+        )
+        let checksBeforePurchase = provider.customerInfoPolicies.count
+        provider.purchaseResponse = .failure(.network(connectionLost))
+        provider.customerInfoResponses = [
+            .failure(.network(.init(category: .offline))),
+            .success(memberCustomerInfo(requestedAt: 2_000)),
+            .success(activeCustomerInfo),
+        ]
+
+        let outcome = try await client.purchase(optionID)
+
+        XCTAssertEqual(outcome, .confirmationPending(connectionLost))
+        let didRecordPurchase = await waitUntil {
+            client.state.entitlement?.diagnostics.allPurchasedProductIDs.contains("premium.monthly") == true
+        }
+        XCTAssertTrue(didRecordPurchase)
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertEqual(provider.customerInfoPolicies.count, checksBeforePurchase + 3)
+    }
+
     /// Jewel591/MONO#851: a late confirmation belongs to the buyer, never to the next account.
     func testLatePurchaseConfirmationCannotGrantNewIdentity() async throws {
         let (client, provider, optionID) = try await makeClientWithOption(
@@ -460,12 +502,27 @@ final class RevenueCatPurchaseTests: XCTestCase {
         makeCustomerInfo(
             appUserID: "user-a",
             requestDate: Date(timeIntervalSince1970: 3_000),
-            entitlement: makeEntitlement(isActiveInCurrentEnvironment: true)
+            entitlement: makeEntitlement(isActiveInCurrentEnvironment: true),
+            allPurchasedProductIDs: ["premium.monthly"]
+        )
+    }
+
+    /// Premium through a product other than the one these tests buy.
+    private func memberCustomerInfo(requestedAt seconds: TimeInterval) -> ProviderCustomerInfo {
+        makeCustomerInfo(
+            appUserID: "user-a",
+            requestDate: Date(timeIntervalSince1970: seconds),
+            entitlement: makeEntitlement(
+                isActiveInCurrentEnvironment: true,
+                productID: "premium.yearly"
+            ),
+            allPurchasedProductIDs: ["premium.yearly"]
         )
     }
 
     private func makeClientWithOption(
-        timing: PurchaseConfirmationTiming = .companyDefault
+        timing: PurchaseConfirmationTiming = .companyDefault,
+        initialCustomerInfo: ProviderCustomerInfo? = nil
     ) async throws -> (
         client: RevenueCatClient,
         provider: FakeRevenueCatProvider,
@@ -474,6 +531,7 @@ final class RevenueCatPurchaseTests: XCTestCase {
         let provider = FakeRevenueCatProvider()
         let client = try await makeConfiguredClient(
             provider: provider,
+            initialCustomerInfo: initialCustomerInfo,
             purchaseConfirmationTiming: timing
         )
         provider.offeringValue = makeProviderOffering()
