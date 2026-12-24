@@ -32,7 +32,8 @@ func makeConfiguration(
 func makeConfiguredClient(
     provider: FakeRevenueCatProvider,
     initialCustomerInfo: ProviderCustomerInfo? = nil,
-    distributionChannel: DistributionChannel = .debugSandbox
+    distributionChannel: DistributionChannel = .debugSandbox,
+    purchaseConfirmationTiming: PurchaseConfirmationTiming = .companyDefault
 ) async throws -> RevenueCatClient {
     if let initialCustomerInfo {
         provider.customerInfoResponses = [.success(initialCustomerInfo)]
@@ -45,7 +46,8 @@ func makeConfiguredClient(
     }
     let client = RevenueCatClient(
         provider: provider,
-        distributionChannelProvider: { distributionChannel }
+        distributionChannelProvider: { distributionChannel },
+        purchaseConfirmationTiming: purchaseConfirmationTiming
     )
     client.setDesiredIdentity(.account("user-a"))
     try await client.configure(makeConfiguration())

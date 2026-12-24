@@ -1,5 +1,12 @@
 # Changelog
 
+## 5.0.0 - 2026-12-24
+
+- 修复扣款成功后网络中断仍报告购买失败的问题（Jewel591/MONO#851）。购买遇到网络错误时，先向 RevenueCat 核对一次会员，前台最多等 3 秒：会员有效且本次商品已入账返回 `.purchased`；核对成功但会员未生效或本次商品未入账，仍抛出 `networkUnavailable`；核对失败或超时返回新的 `PurchaseOutcome.confirmationPending(NetworkFailureDiagnostics)`。
+- 返回 `confirmationPending` 后，Kit 在后台继续核对，结果只经 `state` 发布；本次购买入账、身份变化或次数用完后停止。
+- 源代码不兼容升级：宿主对 `PurchaseOutcome` 的穷举 `switch` 须增加 `.confirmationPending` 分支。迁移见 README「购买结果待确认与 5.0 接入」。
+- 取消、待处理、`storeProblem`、`productAlreadyPurchased` 与恢复购买的语义不变。
+
 ## 4.2.0 - 2026-12-21
 
 - 新增 `recoverAnonymousPurchasesIfNeeded()`，供纯匿名应用在刷新后按需静默同步 StoreKit 已验证的当前购买。未调用该接口的应用保持原有行为。

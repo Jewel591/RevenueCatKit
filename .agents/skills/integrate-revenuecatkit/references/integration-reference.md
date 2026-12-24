@@ -240,6 +240,10 @@ case .cancelled:
     break
 case .pending:
     showPendingMessage()
+case .confirmationPending(let diagnostics):
+    // The customer may already have paid. Never present this as a failed purchase.
+    reportPurchaseConfirmationPending(diagnostics.telemetryContext)
+    showConfirmationPendingMessage()
 case .notEntitled:
     let diagnosis = RevenueCatClient.shared.state.entitlement?.diagnostics.diagnosis
     reportPurchaseWithoutEntitlement(diagnosis)
@@ -318,6 +322,6 @@ Verify with the package tests, the App's smallest membership test set, and an Ap
 - `.unknown`, `.free`, `.premium`, and grace-period access;
 - Current Offering and one Placement if Placements are used;
 - missing, empty, failed, and successful Offering loads;
-- purchase success, cancellation, pending, stale option, and duplicate tap;
+- purchase success, cancellation, pending, confirmation pending, stale option, and duplicate tap;
 - restore success and no active entitlement;
 - a source/project guard against direct RevenueCat SDK dependency.
