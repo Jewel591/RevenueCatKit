@@ -50,6 +50,10 @@ public final class RevenueCatClient {
         case cancelled
         case pending
         case notEntitled
+        /// The network dropped after the purchase started and the entitlement could not be checked
+        /// in time, so the customer may already have paid. This is not a failure: tell the customer
+        /// not to buy again. The Kit keeps checking and publishes the result through `state`.
+        case confirmationPending(NetworkFailureDiagnostics)
     }
 
     public enum RestoreOutcome: Sendable, Equatable {
@@ -69,6 +73,8 @@ public final class RevenueCatClient {
     private let runtimeOptions: RevenueCatRuntimeOptions
     @ObservationIgnored
     private let revocationGrace: PremiumRevocationGrace
+    @ObservationIgnored
+    private let purchaseConfirmationTiming: PurchaseConfirmationTiming
     @ObservationIgnored
     private let logger = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "com.company.RevenueCatKit",
@@ -94,6 +100,8 @@ public final class RevenueCatClient {
     private var recoveryTask: Task<RestoreOutcome?, Error>?
     @ObservationIgnored
     private var recoveryAttempts = 0
+    @ObservationIgnored
+    private var purchaseConfirmationTask: Task<Void, Never>?
     @ObservationIgnored
     private var identityGeneration: UInt64 = 0
     @ObservationIgnored
@@ -125,12 +133,14 @@ public final class RevenueCatClient {
         provider: RevenueCatProviding,
         distributionChannelProvider: @escaping @MainActor () -> DistributionChannel = RevenueCatClient.detectDistributionChannel,
         runtimeOptions: RevenueCatRuntimeOptions = .companyDefault,
-        revocationGrace: PremiumRevocationGrace = PremiumRevocationGrace()
+        revocationGrace: PremiumRevocationGrace = PremiumRevocationGrace(),
+        purchaseConfirmationTiming: PurchaseConfirmationTiming = .companyDefault
     ) {
         self.provider = provider
         self.distributionChannelProvider = distributionChannelProvider
         self.runtimeOptions = runtimeOptions
         self.revocationGrace = revocationGrace
+        self.purchaseConfirmationTiming = purchaseConfirmationTiming
     }
 
     deinit {
@@ -140,6 +150,7 @@ public final class RevenueCatClient {
         }
         streamObservationTask?.cancel()
         streamRefreshTask?.cancel()
+        purchaseConfirmationTask?.cancel()
     }
 
     /// Declares the latest App account fact without configuring or otherwise waking the SDK.
@@ -637,9 +648,97 @@ private extension RevenueCatClient {
             } catch {
                 throw normalizedError(error)
             }
+        case .network(let diagnostics):
+            return try await confirmInterruptedPurchase(
+                diagnostics: diagnostics,
+                capture: capture,
+                purchasedProductID: purchasedProductID
+            )
         default:
             throw normalizedError(providerError)
         }
+    }
+
+    /// The App Store may have charged the customer before the network dropped, so the error alone
+    /// does not say whether the purchase failed. RevenueCat's answer does.
+    func confirmInterruptedPurchase(
+        diagnostics: NetworkFailureDiagnostics,
+        capture: IdentityCapture,
+        purchasedProductID: String?
+    ) async throws -> PurchaseOutcome {
+        purchaseConfirmationTask?.cancel()
+        let firstCheck = Task { @MainActor [weak self] () throws -> EntitlementSnapshot in
+            guard let self else { throw CancellationError() }
+            return try await fetchAndApplyCustomerInfo(
+                policy: .fetchCurrent,
+                capture: capture,
+                purchasedProductID: purchasedProductID
+            )
+        }
+
+        switch await Self.result(of: firstCheck, within: purchaseConfirmationTiming.foregroundWait) {
+        case .success(let snapshot):
+            guard snapshot.confirmsPurchaseEntitlement else {
+                throw RevenueCatClientError.networkUnavailable(diagnostics)
+            }
+            return .purchased(snapshot)
+        case .failure(RevenueCatClientError.identityChangedDuringOperation):
+            throw RevenueCatClientError.identityChangedDuringOperation
+        case .failure, nil:
+            continueConfirmingPurchase(
+                after: firstCheck,
+                capture: capture,
+                purchasedProductID: purchasedProductID
+            )
+            return .confirmationPending(diagnostics)
+        }
+    }
+
+    /// Runs after the purchase operation has ended. Results reach the App only through `state`.
+    func continueConfirmingPurchase(
+        after firstCheck: Task<EntitlementSnapshot, any Error>,
+        capture: IdentityCapture,
+        purchasedProductID: String?
+    ) {
+        let retryDelays = purchaseConfirmationTiming.retryDelays
+        purchaseConfirmationTask = Task { @MainActor [weak self] in
+            _ = await firstCheck.result
+            for delay in retryDelays {
+                guard self?.needsPurchaseConfirmation(capture: capture) == true else { return }
+                guard (try? await Task.sleep(for: delay)) != nil else { return }
+                guard let self, needsPurchaseConfirmation(capture: capture) else { return }
+                _ = try? await fetchAndApplyCustomerInfo(
+                    policy: .fetchCurrent,
+                    capture: capture,
+                    purchasedProductID: purchasedProductID
+                )
+            }
+        }
+    }
+
+    func needsPurchaseConfirmation(capture: IdentityCapture) -> Bool {
+        (try? validateCompletion(capture: capture)) != nil
+            && state.entitlement?.confirmsPurchaseEntitlement != true
+    }
+
+    /// Returns `nil` when `task` outlasts `limit`. The task keeps running, which rules out a task
+    /// group: a group waits for every child before it returns.
+    static func result<Value: Sendable>(
+        of task: Task<Value, any Error>,
+        within limit: Duration
+    ) async -> Result<Value, any Error>? {
+        let (results, continuation) = AsyncStream.makeStream(of: Result<Value, any Error>.self)
+        Task {
+            continuation.yield(await task.result)
+            continuation.finish()
+        }
+        let timer = Task {
+            guard (try? await Task.sleep(for: limit)) != nil else { return }
+            continuation.finish()
+        }
+        defer { timer.cancel() }
+        for await result in results { return result }
+        return nil
     }
 
     /// Premium confirmed on this device for the provider's current identity, expressed as a

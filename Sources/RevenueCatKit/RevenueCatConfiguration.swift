@@ -151,6 +151,19 @@ struct RevenueCatRuntimeOptions: Sendable, Equatable {
     }
 }
 
+/// How a purchase interrupted by the network is checked against RevenueCat.
+struct PurchaseConfirmationTiming: Sendable, Equatable {
+    /// The longest a customer waits on the paywall for the first check.
+    let foregroundWait: Duration
+    /// Pauses between the background checks that follow an unanswered first check.
+    let retryDelays: [Duration]
+
+    static let companyDefault = Self(
+        foregroundWait: .seconds(3),
+        retryDelays: [.seconds(2), .seconds(5), .seconds(10), .seconds(20)]
+    )
+}
+
 extension RevenueCatClient.Configuration {
     func validated(
         desiredIdentity: RevenueCatClient.DesiredIdentity?

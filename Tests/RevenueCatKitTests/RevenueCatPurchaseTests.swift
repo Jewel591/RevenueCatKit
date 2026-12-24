@@ -147,6 +147,123 @@ final class RevenueCatPurchaseTests: XCTestCase {
         }
     }
 
+    /// Jewel591/MONO#851: the App Store had charged the customer, but the receipt upload lost its
+    /// connection and the purchase was reported as failed.
+    func testNetworkFailureAfterPaymentReturnsPurchasedWhenEntitlementIsActive() async throws {
+        let (client, provider, optionID) = try await makeClientWithOption()
+        provider.purchaseResponse = .failure(.network(connectionLost))
+        provider.customerInfoResponses = [.success(activeCustomerInfo)]
+
+        guard case .purchased(let snapshot) = try await client.purchase(optionID) else {
+            return XCTFail("An active entitlement must win over the lost connection")
+        }
+
+        XCTAssertEqual(snapshot.accessLevel, .premium)
+        XCTAssertEqual(provider.customerInfoPolicies.last, .fetchCurrent)
+        XCTAssertEqual(provider.purchaseCallCount, 1)
+        XCTAssertEqual(client.state.operation, .idle)
+    }
+
+    /// Jewel591/MONO#851: an answered check without the entitlement is still a network failure.
+    func testNetworkFailureStaysNetworkUnavailableWhenCheckFindsNoEntitlement() async throws {
+        let (client, provider, optionID) = try await makeClientWithOption(
+            timing: .init(foregroundWait: .seconds(30), retryDelays: [.zero, .zero])
+        )
+        let checksBeforePurchase = provider.customerInfoPolicies.count
+        provider.purchaseResponse = .failure(.network(connectionLost))
+        provider.customerInfoResponses = [
+            .success(makeCustomerInfo(appUserID: "user-a", requestDate: Date(timeIntervalSince1970: 2_000))),
+        ]
+
+        await assertClientError(.networkUnavailable(connectionLost)) {
+            _ = try await client.purchase(optionID)
+        }
+
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertEqual(provider.customerInfoPolicies.count, checksBeforePurchase + 1)
+        XCTAssertEqual(client.state.accessLevel, .free)
+    }
+
+    /// Jewel591/MONO#851: when the check also fails the result is unknown, not failed, and the Kit
+    /// keeps checking until the entitlement arrives.
+    func testNetworkFailureIsPendingConfirmationWhenCheckFailsAndKeepsChecking() async throws {
+        let (client, provider, optionID) = try await makeClientWithOption(
+            timing: .init(foregroundWait: .seconds(30), retryDelays: [.zero, .zero, .zero])
+        )
+        let checksBeforePurchase = provider.customerInfoPolicies.count
+        provider.purchaseResponse = .failure(.network(connectionLost))
+        provider.customerInfoResponses = [
+            .failure(.network(.init(category: .offline))),
+            .success(makeCustomerInfo(appUserID: "user-a", requestDate: Date(timeIntervalSince1970: 2_000))),
+            .success(activeCustomerInfo),
+        ]
+
+        let outcome = try await client.purchase(optionID)
+
+        XCTAssertEqual(outcome, .confirmationPending(connectionLost))
+        XCTAssertEqual(client.state.operation, .idle)
+        let didConfirm = await waitUntil { client.state.accessLevel == .premium }
+        XCTAssertTrue(didConfirm)
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertEqual(provider.customerInfoPolicies.count, checksBeforePurchase + 3)
+        XCTAssertEqual(provider.purchaseCallCount, 1)
+    }
+
+    /// Jewel591/MONO#851: one observed upload hung for 51 seconds, so the paywall must not wait for
+    /// the check to finish.
+    func testNetworkFailureIsPendingConfirmationWhenCheckOutlastsForegroundWait() async throws {
+        let (client, provider, optionID) = try await makeClientWithOption(
+            timing: .init(foregroundWait: .milliseconds(20), retryDelays: [])
+        )
+        provider.purchaseResponse = .failure(.network(connectionLost))
+        provider.suspendCustomerInfo = true
+        // Releases the check if the client waits for it, so a regression fails instead of hanging.
+        let safetyRelease = Task { @MainActor in
+            guard (try? await Task.sleep(for: .seconds(2))) != nil else { return }
+            provider.resumeCustomerInfo(with: .failure(.network(.init(category: .network))))
+        }
+        defer { safetyRelease.cancel() }
+
+        let outcome = try await client.purchase(optionID)
+
+        XCTAssertEqual(outcome, .confirmationPending(connectionLost))
+        XCTAssertTrue(provider.suspendCustomerInfo, "The check must still be running")
+        XCTAssertEqual(client.state.operation, .idle)
+        XCTAssertEqual(client.state.accessLevel, .free)
+
+        provider.resumeCustomerInfo(with: .success(activeCustomerInfo))
+        let didConfirm = await waitUntil { client.state.accessLevel == .premium }
+        XCTAssertTrue(didConfirm)
+    }
+
+    /// Jewel591/MONO#851: a late confirmation belongs to the buyer, never to the next account.
+    func testLatePurchaseConfirmationCannotGrantNewIdentity() async throws {
+        let (client, provider, optionID) = try await makeClientWithOption(
+            timing: .init(foregroundWait: .milliseconds(20), retryDelays: [.zero])
+        )
+        provider.purchaseResponse = .failure(.network(connectionLost))
+        provider.suspendCustomerInfo = true
+        let safetyRelease = Task { @MainActor in
+            guard (try? await Task.sleep(for: .seconds(2))) != nil else { return }
+            provider.resumeCustomerInfo(with: .failure(.network(.init(category: .network))))
+        }
+        defer { safetyRelease.cancel() }
+        let outcome = try await client.purchase(optionID)
+        XCTAssertEqual(outcome, .confirmationPending(connectionLost))
+
+        client.setDesiredIdentity(.account("user-b"))
+        let didSwitch = await waitUntil {
+            client.state.currentAppUserID == "user-b" && client.state.identityAlignment == .matching
+        }
+        XCTAssertTrue(didSwitch)
+        let checksAfterSwitch = provider.customerInfoPolicies.count
+        provider.resumeCustomerInfo(with: .success(activeCustomerInfo))
+
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertEqual(client.state.accessLevel, .free)
+        XCTAssertEqual(provider.customerInfoPolicies.count, checksAfterSwitch)
+    }
+
     func testPurchaseErrorNormalization() async throws {
         let mappings: [(ProviderError, RevenueCatClientError)] = [
             (.network(.init(category: .network)), .networkUnavailable(.init(category: .network))),
@@ -334,13 +451,31 @@ final class RevenueCatPurchaseTests: XCTestCase {
         XCTAssertTrue(didPublishFailure)
     }
 
-    private func makeClientWithOption() async throws -> (
+    private let connectionLost = NetworkFailureDiagnostics(
+        category: .network,
+        transportCode: .connectionLost
+    )
+
+    private var activeCustomerInfo: ProviderCustomerInfo {
+        makeCustomerInfo(
+            appUserID: "user-a",
+            requestDate: Date(timeIntervalSince1970: 3_000),
+            entitlement: makeEntitlement(isActiveInCurrentEnvironment: true)
+        )
+    }
+
+    private func makeClientWithOption(
+        timing: PurchaseConfirmationTiming = .companyDefault
+    ) async throws -> (
         client: RevenueCatClient,
         provider: FakeRevenueCatProvider,
         optionID: PurchaseOptionID
     ) {
         let provider = FakeRevenueCatProvider()
-        let client = try await makeConfiguredClient(provider: provider)
+        let client = try await makeConfiguredClient(
+            provider: provider,
+            purchaseConfirmationTiming: timing
+        )
         provider.offeringValue = makeProviderOffering()
         guard case .available(let offering) = try await client.loadOffering() else {
             throw RevenueCatClientError.optionUnavailable

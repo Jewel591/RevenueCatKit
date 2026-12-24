@@ -220,6 +220,25 @@ let outcome = try await RevenueCatClient.shared.restorePurchases()
 
 购买和恢复返回有信息量的结果枚举，不用 `Bool` 混淆取消、待处理、无有效权益与真正失败。
 
+### 购买结果待确认与 5.0 接入
+
+网络错误不能证明购买失败：App Store 可能已经扣款，中断的只是向 RevenueCat 提交收据。Kit 因此在购买遇到网络错误时先核对一次会员，前台最多等 3 秒。
+
+| 核对结果 | `purchase(_:)` |
+|---|---|
+| 会员已生效 | 返回 `.purchased` |
+| 核对成功，会员未生效 | 抛出 `networkUnavailable` |
+| 核对失败或超时 | 返回 `.confirmationPending(diagnostics)` |
+
+收到 `.confirmationPending` 时：
+
+- 不提示购买失败。告诉用户结果尚未确认，请勿重复购买。也不写「已收到付款」，StoreKit 自身的网络错误同样会走到这里。
+- 不计入购买失败的统计。诊断用 `diagnostics.telemetryContext` 合并进宿主已有的错误事件。
+- 不必自行重试。操作锁已经释放，Kit 在后台再核对几次，会员生效后 `state` 自动更新。
+- 与 `.pending` 分开处理：后者表示系统在等待批准付款，例如「购买前询问」。
+
+5.0 是源代码不兼容版本：将依赖最低版本设为 `5.0.0`，使用兼容范围并提交实际解析后的 `Package.resolved`。对 `PurchaseOutcome` 的穷举 `switch` 须增加该分支，不要用 `default` 归入失败。
+
 ## 并发与错误
 
 配置、购买、恢复和身份对齐共享互斥操作门。购买或恢复期间的新身份会排队，在 StoreKit 操作完成后按“最后一次声明优先”对齐；旧身份的完成结果不会重新授予权限。重复操作立即抛出 `RevenueCatClientError.operationInProgress`；取消调用方 Task 不会提前释放仍在 StoreKit 中进行的购买。
@@ -258,6 +277,7 @@ let outcome = try await RevenueCatClient.shared.restorePurchases()
 - `.unknown` 与 `.free` 分开处理，`.premiumInGracePeriod` 继续授予高级权限。
 - 付费墙完整处理 Offering 的 loading、missing、empty、failed 和 available 状态。
 - 购买只使用最新快照的 `PurchaseOptionID`，购买与恢复期间禁用重复提交。
+- `.confirmationPending` 有单独的提示，提醒不要重复购买，不显示为购买失败。
 - 恢复购买入口、协议和隐私入口不因 Offering 加载失败而消失。
 - App 自己负责本地化错误文案；用户可见文本不直接展示 SDK 错误或内部标识符。
 - 至少覆盖配置、身份切换、权益映射、Offering 降级、购买/恢复结果和“App 不直连 SDK”的回归测试。

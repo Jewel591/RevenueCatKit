@@ -37,6 +37,10 @@ Also read and obey the target repository's `AGENTS.md` or equivalent instruction
 
 接入 4.0 先读 README「SDK 有限诊断与 4.0 接入」，按该合同更新依赖、错误构造与实际解析文件。将当前错误的 `sdkDiagnostics?.telemetryContext` 合并进宿主已有错误事件，并保留网络诊断接线。测试只覆盖宿主字段送达；白名单映射由 Kit package tests 持有。不得从空诊断反推原因，不得将 SDK 分类当成最终根因，不新增分析事件或以诊断改变用户行为。
 
+## 购买结果待确认接线
+
+接入 5.0 先读 README「购买结果待确认与 5.0 接入」。为 `.confirmationPending` 写单独的提示，提醒用户不要重复购买；不得归入失败提示、失败统计或 `.pending`。宿主不自行重试或核对，会员生效由 `state` 反映。核对时机与结果分流由 Kit package tests 持有，宿主只测自己的提示与遥测映射。
+
 ## Preserve these boundaries
 
 - RevenueCat Entitlement answers whether the user has access.
